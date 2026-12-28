@@ -192,7 +192,7 @@ public class LPVSWebhookServiceImpl implements LPVSWebhookService {
                                 + " "
                                 + pullRequest.getPullRequestUrl());
                 try {
-                    gitHubService.commentResults(webhookConfig, null, null, pullRequest);
+                    gitHubService.setErrorCheck(webhookConfig);
                 } catch (Exception ex) {
                     log.error("Exception occurred: " + ex.getMessage());
                 }
