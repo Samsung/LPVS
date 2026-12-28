@@ -35,6 +35,7 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -155,10 +156,6 @@ public class LPVSWebhookServiceImplTest {
                     .thenReturn(scanDir.toString());
 
             mockDetectService = mock(LPVSDetectService.class);
-            when(mockDetectService.runScan(any(LPVSQueue.class), anyString()))
-                    .thenThrow(
-                            new Exception(
-                                    "Scanoss scanner terminated with non-zero code. Terminating."));
 
             mockLicenseService = mock(LPVSLicenseService.class);
 
@@ -176,14 +173,20 @@ public class LPVSWebhookServiceImplTest {
 
         @Test
         public void testProcessWebHook__ScanFailsEveryAttempt() throws Exception {
+            when(mockDetectService.runScan(any(LPVSQueue.class), anyString()))
+                    .thenThrow(
+                            new Exception(
+                                    "Scanoss scanner terminated with non-zero code. Terminating."));
+
             // first attempt: scanner fails, the webhook is re-queued for retry
             webhookService.processWebHook(webhookConfig);
             verify(mockDetectService, times(1)).runScan(any(LPVSQueue.class), anyString());
             verify(mocked_queueRepository, times(1)).save(webhookConfig);
             verify(mockGitHubService, times(0)).setErrorCheck(webhookConfig);
 
-            // max attempts reached: error check is created, no SUCCESS results are posted
-            webhookConfig.setAttempts(4);
+            // the last, fourth attempt (attempts = 3, currentAttempts = 4 == maxAttempts):
+            // error check is created, no SUCCESS results are posted
+            webhookConfig.setAttempts(3);
             webhookService.processWebHook(webhookConfig);
             verify(mockDetectService, times(2)).runScan(any(LPVSQueue.class), anyString());
             verify(mockGitHubService, times(1)).setErrorCheck(webhookConfig);
@@ -194,6 +197,89 @@ public class LPVSWebhookServiceImplTest {
             verify(mocked_lpvsPullRequestRepository, atLeast(1)).saveAndFlush(captor.capture());
             assertEquals(
                     LPVSPullRequestStatus.INTERNAL_ERROR.toString(), captor.getValue().getStatus());
+        }
+    }
+
+    @Nested
+    class TestProcessWebHook__ScanSucceedsOnLastAttempt {
+        LPVSQueueService queueService;
+        LPVSGitHubService mockGitHubService;
+        LPVSDetectService mockDetectService;
+        LPVSLicenseService mockLicenseService;
+        LPVSPullRequestRepository mocked_lpvsPullRequestRepository =
+                mock(LPVSPullRequestRepository.class);
+        LPVSQueueRepository mocked_queueRepository = mock(LPVSQueueRepository.class);
+        LPVSQueue webhookConfig;
+        LPVSWebhookService webhookService;
+        Date date = new Date();
+
+        @TempDir Path scanDir;
+
+        @BeforeEach
+        void setUp() throws Exception {
+            when(mocked_lpvsPullRequestRepository.saveAndFlush(Mockito.any(LPVSPullRequest.class)))
+                    .thenAnswer(i -> i.getArguments()[0]);
+
+            webhookConfig = new LPVSQueue();
+            webhookConfig.setPullRequestUrl("http://test_url/url/pull/1");
+            webhookConfig.setPullRequestFilesUrl("http://test_url/url");
+            webhookConfig.setRepositoryUrl("http://test_url/url");
+            webhookConfig.setUserId("user");
+            webhookConfig.setDate(date);
+
+            Files.writeString(scanDir.resolve("file.txt"), "test content");
+
+            mockGitHubService = mock(LPVSGitHubService.class);
+            when(mockGitHubService.getPullRequestFiles(webhookConfig))
+                    .thenReturn(scanDir.toString());
+
+            mockDetectService = mock(LPVSDetectService.class);
+
+            mockLicenseService = mock(LPVSLicenseService.class);
+            when(mockLicenseService.findConflicts(any(), anyList()))
+                    .thenReturn(Collections.emptyList());
+
+            queueService = new LPVSQueueService(mocked_queueRepository);
+            webhookService =
+                    new LPVSWebhookServiceImpl(
+                            mockDetectService,
+                            mockLicenseService,
+                            mockGitHubService,
+                            queueService,
+                            mocked_queueRepository,
+                            mocked_lpvsPullRequestRepository,
+                            4);
+        }
+
+        @Test
+        public void testProcessWebHook__ScanFailsThenSucceedsOnLastAttempt() throws Exception {
+            // attempts 1..3: scanner fails and the webhook is re-queued each time;
+            // on the last attempt the scan succeeds with an empty (clean) result
+            when(mockDetectService.runScan(any(LPVSQueue.class), anyString()))
+                    .thenThrow(
+                            new Exception(
+                                    "Scanoss scanner terminated with non-zero code. Terminating."))
+                    .thenReturn(Collections.emptyList());
+
+            webhookService.processWebHook(webhookConfig);
+            verify(mockDetectService, times(1)).runScan(any(LPVSQueue.class), anyString());
+            verify(mocked_queueRepository, times(1)).save(webhookConfig);
+            verify(mockGitHubService, times(0)).setErrorCheck(webhookConfig);
+
+            // the last, fourth attempt (attempts = 3, currentAttempts = 4 == maxAttempts):
+            // a clean scan is reported as success, not as a failure
+            webhookConfig.setAttempts(3);
+            webhookService.processWebHook(webhookConfig);
+            verify(mockDetectService, times(2)).runScan(any(LPVSQueue.class), anyString());
+            verify(mockGitHubService, times(1))
+                    .commentResults(
+                            eq(webhookConfig),
+                            eq(Collections.emptyList()),
+                            eq(Collections.emptyList()),
+                            any(LPVSPullRequest.class));
+            verify(mockGitHubService, never()).setErrorCheck(webhookConfig);
+            // the last attempt did not re-queue the webhook again
+            verify(mocked_queueRepository, times(1)).save(webhookConfig);
         }
     }
 
