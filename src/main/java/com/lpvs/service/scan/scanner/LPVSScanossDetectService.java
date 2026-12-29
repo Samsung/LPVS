@@ -108,7 +108,7 @@ public class LPVSScanossDetectService implements LPVSScanService {
 
             int status = process.waitFor();
 
-            if (status == 1) {
+            if (status != 0) {
                 log.error("Scanoss scanner terminated with non-zero code. Terminating.");
                 BufferedReader output = null;
                 try {
@@ -157,7 +157,8 @@ public class LPVSScanossDetectService implements LPVSScanService {
                                     new TypeToken<Map<String, ArrayList<Object>>>() {}.getType());
             if (null == map) {
                 log.error("Error parsing Json File");
-                return detectedFiles;
+                throw new RuntimeException(
+                        "Error parsing Json File for Webhook ID = " + webhookConfig.getId());
             }
 
             // parse map entries
@@ -179,6 +180,9 @@ public class LPVSScanossDetectService implements LPVSScanService {
         } catch (IOException | IllegalArgumentException ex) {
             log.error("Error while processing Webhook ID = " + webhookConfig.getId());
             log.error(ex.getMessage());
+            throw new RuntimeException(
+                    "Error while processing scan results for Webhook ID = " + webhookConfig.getId(),
+                    ex);
         }
         return detectedFiles;
     }

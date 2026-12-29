@@ -85,6 +85,7 @@ public class LPVSScanossDetectServiceTest {
         String licenseConflictsSource = "scanner";
         Mockito.when(lpvsQueue.getHeadCommitSHA()).thenReturn("A_B");
         Mockito.when(lpvsQueue.getRepositoryUrl()).thenReturn("https://github.com/Samsung/LPVS");
+        Mockito.when(lpvsQueue.getId()).thenReturn(1L);
         Mockito.when(LPVSPayloadUtil.getRepositoryName(lpvsQueue)).thenReturn("C");
         Mockito.when(lpvsLicenseRepository.save(Mockito.any(LPVSLicense.class)))
                 .thenAnswer(i -> i.getArguments()[0]);
@@ -109,6 +110,7 @@ public class LPVSScanossDetectServiceTest {
         Mockito.when(webhookConfig.getHeadCommitSHA()).thenReturn("A_B");
         Mockito.when(webhookConfig.getRepositoryUrl())
                 .thenReturn("https://github.com/Samsung/LPVS");
+        Mockito.when(webhookConfig.getId()).thenReturn(1L);
         Mockito.when(LPVSPayloadUtil.getRepositoryName(webhookConfig)).thenReturn("C");
         Mockito.when(lpvsLicenseRepository.save(Mockito.any(LPVSLicense.class)))
                 .thenAnswer(i -> i.getArguments()[0]);
@@ -181,9 +183,35 @@ public class LPVSScanossDetectServiceTest {
     public void testCheckLicenseException(CapturedOutput capturedOutput) {
         Mockito.when(lpvsQueue.getHeadCommitSHA()).thenReturn("AB");
         Mockito.when(lpvsQueue.getRepositoryUrl()).thenReturn("https://github.com/Samsung/LPVS");
-        scanossDetectService.checkLicenses(lpvsQueue);
+        assertThrows(Exception.class, () -> scanossDetectService.checkLicenses(lpvsQueue));
         assertThat(
                 capturedOutput.toString(), containsString("Error while processing Webhook ID = "));
+    }
+
+    @Test
+    public void testCheckLicenseInvalidJson() throws Exception {
+        LPVSQueue webhookConfig = Mockito.mock(LPVSQueue.class);
+        Mockito.when(webhookConfig.getHeadCommitSHA()).thenReturn(null);
+        Mockito.when(webhookConfig.getRepositoryUrl())
+                .thenReturn("https://github.com/Samsung/LPVS");
+        Mockito.when(webhookConfig.getPullRequestUrl()).thenReturn("A_B");
+        Mockito.when(webhookConfig.getId()).thenReturn(1L);
+        Mockito.when(LPVSPayloadUtil.getRepositoryName(webhookConfig)).thenReturn("C");
+        // the scan results file exists, but contains no valid JSON
+        Files.write(
+                Paths.get(
+                        System.getProperty("user.home")
+                                + File.separator
+                                + "LPVS"
+                                + File.separator
+                                + "Results"
+                                + File.separator
+                                + "C"
+                                + File.separator
+                                + "1-A_B.json"),
+                new byte[0]);
+        assertThrows(
+                RuntimeException.class, () -> scanossDetectService.checkLicenses(webhookConfig));
     }
 
     @Test
@@ -260,6 +288,72 @@ public class LPVSScanossDetectServiceTest {
                             when(process.waitFor()).thenReturn(0);
                         })) {
             scanossDetectService.runScan(lpvsQueue, "path");
+            verify(mockedPb.constructed().get(0)).start();
+            verify(process, times(1)).waitFor();
+        }
+    }
+
+    @Test
+    public void testRunScan_StatusEqualsTwo() throws Exception {
+        Mockito.when(lpvsQueue.getRepositoryUrl()).thenReturn("https://github.com/Samsung/LPVS");
+        Mockito.when(lpvsQueue.getPullRequestUrl())
+                .thenReturn("https://github.com/Samsung/LPVS/pull/1");
+        Process process = Mockito.mock(Process.class);
+        InputStream errorStream =
+                new ByteArrayInputStream(
+                        "Scanoss scanner terminated with non-zero code. Terminating.".getBytes());
+
+        try (MockedConstruction<ProcessBuilder> mockedPb =
+                Mockito.mockConstruction(
+                        ProcessBuilder.class,
+                        (mock, context) -> {
+                            when(mock.inheritIO()).thenReturn(mock);
+                            when(mock.start()).thenReturn(process);
+                            when(process.getErrorStream()).thenReturn(errorStream);
+                            when(process.waitFor()).thenReturn(2);
+                        })) {
+            Exception exception =
+                    assertThrows(
+                            Exception.class, () -> scanossDetectService.runScan(lpvsQueue, "path"));
+
+            // Verify that the method throws an exception for any non-zero exit code
+            assertEquals(
+                    "Scanoss scanner terminated with non-zero code. Terminating.",
+                    exception.getMessage());
+
+            verify(mockedPb.constructed().get(0)).start();
+            verify(process, times(1)).waitFor();
+        }
+    }
+
+    @Test
+    public void testRunScan_StatusEquals137() throws Exception {
+        Mockito.when(lpvsQueue.getRepositoryUrl()).thenReturn("https://github.com/Samsung/LPVS");
+        Mockito.when(lpvsQueue.getPullRequestUrl())
+                .thenReturn("https://github.com/Samsung/LPVS/pull/1");
+        Process process = Mockito.mock(Process.class);
+        InputStream errorStream =
+                new ByteArrayInputStream(
+                        "Scanoss scanner terminated with non-zero code. Terminating.".getBytes());
+
+        try (MockedConstruction<ProcessBuilder> mockedPb =
+                Mockito.mockConstruction(
+                        ProcessBuilder.class,
+                        (mock, context) -> {
+                            when(mock.inheritIO()).thenReturn(mock);
+                            when(mock.start()).thenReturn(process);
+                            when(process.getErrorStream()).thenReturn(errorStream);
+                            when(process.waitFor()).thenReturn(137);
+                        })) {
+            Exception exception =
+                    assertThrows(
+                            Exception.class, () -> scanossDetectService.runScan(lpvsQueue, "path"));
+
+            // Verify that the method throws an exception when the scanner is killed
+            assertEquals(
+                    "Scanoss scanner terminated with non-zero code. Terminating.",
+                    exception.getMessage());
+
             verify(mockedPb.constructed().get(0)).start();
             verify(process, times(1)).waitFor();
         }
